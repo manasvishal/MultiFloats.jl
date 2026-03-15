@@ -7,6 +7,9 @@ const _MF_TYPES = (
     Float64x1, Float64x2, Float64x3, Float64x4,
 )
 
+# Float16 types are tested separately below due to limited exponent range.
+const _MF_FLOAT16_TYPES = (Float16x1, Float16x2)
+
 
 const _MFV_TYPES = (
     Vec1Float32x1, Vec1Float32x2, Vec1Float32x3, Vec1Float32x4,
@@ -118,5 +121,43 @@ end
         for _ = 1:64
             test_string_round_trip(_bit_rand(T))
         end
+    end
+end
+
+
+@testset "Float16x string conversion round-trip" begin
+    for T in _MF_FLOAT16_TYPES
+        for _ = 1:256
+            test_string_round_trip(rand(T))
+        end
+    end
+end
+
+
+@testset "Float16x rand" begin
+    for T in _MF_FLOAT16_TYPES
+        for _ = 1:100
+            x = rand(T)
+            @test isfinite(x)
+            @test x >= zero(T)
+            @test x < one(T)
+        end
+    end
+end
+
+
+@testset "Float16x2 arithmetic" begin
+    for _ = 1:100
+        a = rand(Float16x2)
+        b = rand(Float16x2)
+        # Verify addition produces finite results
+        c = a + b
+        @test isfinite(c)
+        # Verify multiplication by one is identity
+        d = a * one(Float16x2)
+        @test d == a
+        # Verify subtraction: a - a == 0
+        e = a - a
+        @test iszero(e)
     end
 end

@@ -36,6 +36,7 @@ const _MFV = MultiFloatVec
 
 
 export Float16x, Float32x, Float64x,
+    Float16x1, Float16x2,
     Float32x1, Float32x2, Float32x3, Float32x4,
     Float64x1, Float64x2, Float64x3, Float64x4,
     Vec1Float32x1, Vec1Float32x2, Vec1Float32x3, Vec1Float32x4,
@@ -57,6 +58,11 @@ const Float32x{N} = MultiFloat{Float32,N}
 const Float64x{N} = MultiFloat{Float64,N}
 
 
+# NOTE: Float16x{N} for N > 2 will suffer from exponent range exhaustion.
+# Float16 has only 29 exponent range for 11 mantissa bits, so limbs beyond
+# the 2nd will underflow. Use Float16x1 or Float16x2 for meaningful results.
+const Float16x1 = MultiFloat{Float16,1}
+const Float16x2 = MultiFloat{Float16,2}
 const Float32x1 = MultiFloat{Float32,1}
 const Float32x2 = MultiFloat{Float32,2}
 const Float32x3 = MultiFloat{Float32,3}
@@ -1875,12 +1881,15 @@ end
 ################################################################# RANDOM NUMBERS
 
 
-using Random: AbstractRNG, CloseOpen01, SamplerTrivial, UInt23, UInt52
+using Random: AbstractRNG, CloseOpen01, SamplerTrivial, UInt10, UInt23, UInt52
 import Random: rand
 
 
+@inline _rand_mantissa(rng::AbstractRNG, ::Type{Float16}) = rand(rng, UInt10())
 @inline _rand_mantissa(rng::AbstractRNG, ::Type{Float32}) = rand(rng, UInt23())
 @inline _rand_mantissa(rng::AbstractRNG, ::Type{Float64}) = rand(rng, UInt52())
+@inline _rand_sign_mantissa(rng::AbstractRNG, ::Type{Float16}) =
+    rand(rng, UInt16) & 0x83FF   # sign(1) + mantissa(10) bits
 @inline _rand_sign_mantissa(rng::AbstractRNG, ::Type{Float32}) =
     rand(rng, UInt32) & 0x807FFFFF
 @inline _rand_sign_mantissa(rng::AbstractRNG, ::Type{Float64}) =
@@ -1928,6 +1937,13 @@ end
     padding = ntuple(_ -> leading_zeros(rand(rng, UInt64)), Val{N - 1}())
     return _rand_mf(rng, T, offset, padding)
 end
+
+
+
+########################################### SCALED FLOAT16 MULTI-PRECISION
+
+
+include("scaled_float16.jl")
 
 
 end # module MultiFloats
