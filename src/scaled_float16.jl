@@ -152,7 +152,16 @@ end
 @inline Base.Float64(x::_SF16{N}) where {N} = _sf16_to_f64(x)
 @inline Base.Float32(x::_SF16{N}) where {N} = Float32(_sf16_to_f64(x))
 @inline Base.Float16(x::_SF16{N}) where {N} = Float16(_sf16_to_f64(x))
-@inline Base.BigFloat(x::_SF16{N}) where {N} = BigFloat(_sf16_to_f64(x))
+# Direct BigFloat conversion — preserves all bits beyond Float64 precision
+@generated function _sf16_to_bigfloat(x::_SF16{N}) where {N}
+    terms = [:(BigFloat(x.mantissas[$i]) * BigFloat(2)^(x.base_exp - Int32($((i-1) * _SF16_P)))) for i in 1:N]
+    folded = terms[1]
+    for i in 2:N
+        folded = :($folded + $(terms[i]))
+    end
+    return quote $folded end
+end
+@inline Base.BigFloat(x::_SF16{N}) where {N} = _sf16_to_bigfloat(x)
 
 
 ############################################### GPU-SAFE CONVERSION FROM FLOAT
@@ -295,46 +304,22 @@ end
     return Expr(:block, body...)
 end
 
-# GPU-safe addition: uses optimized mfadd for N≤4, generic cascade for N>4
-@generated function _sf16_add(a::_SF16{N}, b::_SF16{N}) where {N}
-    if N <= 4
-        return quote
-            @inline
-            a_f32 = _sf16_to_f32_expansion(a)
-            b_f32 = _sf16_to_f32_expansion(b)
-            result = mfadd(a_f32, b_f32, Val{$N}())
-            _f32_expansion_to_sf16(_SF16{$N}, result)
-        end
-    else
-        return quote
-            @inline
-            a_f32 = _sf16_to_f32_expansion(a)
-            b_f32 = _sf16_to_f32_expansion(b)
-            result = _f32_add_generic(a_f32, b_f32)
-            _f32_expansion_to_sf16(_SF16{$N}, result)
-        end
-    end
+# GPU-safe addition: uses mfadd for all N
+# N≤4: hand-optimized methods in mfadd.jl, N>4: @generated generic in mfadd.jl
+@inline function _sf16_add(a::_SF16{N}, b::_SF16{N}) where {N}
+    a_f32 = _sf16_to_f32_expansion(a)
+    b_f32 = _sf16_to_f32_expansion(b)
+    result = mfadd(a_f32, b_f32, Val{N}())
+    _f32_expansion_to_sf16(_SF16{N}, result)
 end
 
-# GPU-safe multiplication: uses optimized mfmul for N≤4, generic cascade for N>4
-@generated function _sf16_mul(a::_SF16{N}, b::_SF16{N}) where {N}
-    if N <= 4
-        return quote
-            @inline
-            a_f32 = _sf16_to_f32_expansion(a)
-            b_f32 = _sf16_to_f32_expansion(b)
-            result = mfmul(a_f32, b_f32, Val{$N}())
-            _f32_expansion_to_sf16(_SF16{$N}, result)
-        end
-    else
-        return quote
-            @inline
-            a_f32 = _sf16_to_f32_expansion(a)
-            b_f32 = _sf16_to_f32_expansion(b)
-            result = _f32_mul_generic(a_f32, b_f32)
-            _f32_expansion_to_sf16(_SF16{$N}, result)
-        end
-    end
+# GPU-safe multiplication: uses mfmul for all N
+# N≤4: hand-optimized methods in mfmul.jl, N>4: @generated generic in mfmul.jl
+@inline function _sf16_mul(a::_SF16{N}, b::_SF16{N}) where {N}
+    a_f32 = _sf16_to_f32_expansion(a)
+    b_f32 = _sf16_to_f32_expansion(b)
+    result = mfmul(a_f32, b_f32, Val{N}())
+    _f32_expansion_to_sf16(_SF16{N}, result)
 end
 
 @inline Base.:+(a::_SF16{N}, b::_SF16{N}) where {N} = _sf16_add(a, b)

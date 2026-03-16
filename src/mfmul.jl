@@ -100,3 +100,64 @@ end
     p01, p10 = fast_two_sum(p01, p10)
     return (p00, e00, p01, p10)
 end
+
+
+# Generic mfmul for N > 4: @generated cross-product accumulation with two_sum cascading.
+# Julia dispatch prefers the hand-optimized NTuple{1..4} methods above for N ≤ 4.
+@generated function mfmul(
+    x::NTuple{N,T},
+    y::NTuple{N,T},
+    ::Val{N},
+) where {N,T}
+    body = Expr[]
+    push!(body, :($(Expr(:meta, :inline))))
+
+    # Initialize result accumulators
+    for k in 1:N
+        push!(body, :($(Symbol("r", k)) = zero($T)))
+    end
+
+    # Compute cross-products grouped by diagonal k (i+j-1 = k)
+    for k in 1:N
+        for i in 1:k
+            j = k - i + 1
+            if i <= N && j <= N
+                if k < N
+                    # Exact product with error tracking
+                    p = Symbol("p", k, "i", i)
+                    e = Symbol("e", k, "i", i)
+                    c1 = Symbol("c1_", k, "i", i)
+                    c2 = Symbol("c2_", k, "i", i)
+                    c3 = Symbol("c3_", k, "i", i)
+                    rk = Symbol("r", k)
+                    rk1 = Symbol("r", k + 1)
+
+                    push!(body, :(($p, $e) = two_prod(x[$i], y[$j])))
+                    # Lossless accumulation into r_k
+                    push!(body, :(($rk, $c1) = two_sum($rk, $p)))
+                    # Cascade carry + error to next position
+                    push!(body, :($c2 = $c1 + $e))
+                    push!(body, :(($rk1, $c3) = two_sum($rk1, $c2)))
+                    # Cascade remainder further if possible
+                    if k + 2 <= N
+                        push!(body, :($(Symbol("r", k + 2)) += $c3))
+                    end
+                else
+                    # Last diagonal: no error tracking needed
+                    push!(body, :($(Symbol("r", k)) += one_prod(x[$i], y[$j])))
+                end
+            end
+        end
+    end
+
+    # Renormalization — N left-to-right fast_two_sum sweeps
+    for _pass in 1:N
+        for i in 1:N-1
+            push!(body, :(($(Symbol("r", i)), $(Symbol("r", i + 1))) = fast_two_sum($(Symbol("r", i)), $(Symbol("r", i + 1)))))
+        end
+    end
+
+    tuple_terms = [Symbol("r", i) for i in 1:N]
+    push!(body, :($(Expr(:tuple, tuple_terms...))))
+    return Expr(:block, body...)
+end
