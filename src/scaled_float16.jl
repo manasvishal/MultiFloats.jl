@@ -325,18 +325,53 @@ end
 @inline Base.:+(a::_SF16{N}, b::_SF16{N}) where {N} = _sf16_add(a, b)
 @inline Base.:-(a::_SF16{N}, b::_SF16{N}) where {N} = _sf16_add(a, -b)
 @inline Base.:*(a::_SF16{N}, b::_SF16{N}) where {N} = _sf16_mul(a, b)
-@inline function Base.:/(a::_SF16{N}, b::_SF16{N}) where {N}
-    # Division via Newton refinement in Float32 expansion space
-    # q ≈ a/b, then refine: q' = q + (a - q*b)/b
-    a_f32 = _sf16_to_f32_expansion(a)
-    b_f32 = _sf16_to_f32_expansion(b)
-    q1 = a_f32[1] / b_f32[1]
-    # Compute residual r = a - q1*b and correction
-    q1_sf = _f32_expansion_to_sf16(_SF16{N}, ntuple(i -> i == 1 ? q1 : zero(Float32), Val{N}()))
-    r = a - q1_sf * b
-    r_f32 = _sf16_to_f32_expansion(r)
-    q2 = r_f32[1] / b_f32[1]
-    q1_sf + _f32_expansion_to_sf16(_SF16{N}, ntuple(i -> i == 1 ? q2 : zero(Float32), Val{N}()))
+@generated function Base.:/(a::_SF16{N}, b::_SF16{N}) where {N}
+    # Division via reciprocal Newton iteration in Float32 expansion space.
+    # Computes 1/b via x_{n+1} = x_n * (2 - b * x_n), then a/b = a * (1/b).
+    # Quadratic convergence: each iteration DOUBLES the bits (~24 → 48 → 96 → 192).
+    # All work in NTuple{N,Float32}; converts to SF16x only at the end.
+    target_bits = N * _SF16_P - (N - 1)
+    # Initial 1/b_f32[1] has ~_SF16_P bits accuracy (Float16-precision leading limb)
+    n_iters = max(1, ceil(Int, log2(target_bits / _SF16_P)))
+
+    body = Expr[]
+    push!(body, :($(Expr(:meta, :inline))))
+
+    push!(body, :(b_f32 = _sf16_to_f32_expansion(b)))
+    push!(body, :(a_f32 = _sf16_to_f32_expansion(a)))
+
+    # Initial reciprocal estimate: 1/b[1] in first limb
+    init_terms = [i == 1 ? :(one(Float32) / b_f32[1]) : :(zero(Float32)) for i in 1:N]
+    push!(body, :(x_f32 = $(Expr(:tuple, init_terms...))))
+
+    # Constant 2.0 as Float32 expansion
+    two_terms = [i == 1 ? :(Float32(2)) : :(zero(Float32)) for i in 1:N]
+    two_expr = Expr(:tuple, two_terms...)
+
+    # Newton iterations for reciprocal: x = x * (2 - b * x)
+    for iter in 1:n_iters
+        bx_sym = Symbol("bx_", iter)
+        neg_bx_sym = Symbol("neg_bx_", iter)
+        diff_sym = Symbol("diff_", iter)
+
+        # b * x
+        push!(body, :($bx_sym = mfmul(b_f32, x_f32, Val($N))))
+
+        # 2 - b*x
+        neg_terms = [:(-(($bx_sym)[$i])) for i in 1:N]
+        push!(body, :($neg_bx_sym = $(Expr(:tuple, neg_terms...))))
+        push!(body, :($diff_sym = mfadd($two_expr, $neg_bx_sym, Val($N))))
+
+        # x = x * (2 - b*x)
+        push!(body, :(x_f32 = mfmul(x_f32, $diff_sym, Val($N))))
+    end
+
+    # a/b = a * (1/b)
+    push!(body, :(q_f32 = mfmul(a_f32, x_f32, Val($N))))
+
+    # Convert final result to SF16x
+    push!(body, :(return _f32_expansion_to_sf16(_SF16{$N}, q_f32)))
+    return Expr(:block, body...)
 end
 
 @inline Base.abs(x::_SF16{N}) where {N} = signbit(x) ? -x : x

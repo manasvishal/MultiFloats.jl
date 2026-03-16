@@ -89,6 +89,10 @@ end
 
 # Generic mfadd for N > 4: @generated pairwise two_sum + full error cascade + renormalization.
 # Julia dispatch prefers the hand-optimized NTuple{1..4} methods above for N ≤ 4.
+#
+# Key design: errors from pairwise two_sum are cascaded through ALL positions
+# using two_sum at every level (exact). Only the final position uses lossy +=.
+# This prevents precision loss for large N (e.g., F32x8 needs all 8 levels exact).
 @generated function mfadd(
     x::NTuple{N,T},
     y::NTuple{N,T},
@@ -102,24 +106,23 @@ end
         push!(body, :(($(Symbol("s", i)), $(Symbol("e", i))) = two_sum(x[$i], y[$i])))
     end
 
-    # Phase 2: Cascade errors into sums
-    # Add last error directly (no further cascade possible)
+    # Phase 2: Full cascade of errors through all positions
+    # Add last pairwise error directly (no further cascade possible)
     push!(body, :($(Symbol("s", N)) += $(Symbol("e", N))))
 
-    # First-level cascade: merge e_i into s_{i+1} via two_sum
-    for i in 1:N-1
-        push!(body, :(($(Symbol("s", i + 1)), $(Symbol("e", i))) = two_sum($(Symbol("s", i + 1)), $(Symbol("e", i)))))
-    end
-
-    # Second-level cascade: residuals from above into s_{i+2}
-    for i in 1:N-2
-        push!(body, :(($(Symbol("s", i + 2)), $(Symbol("e", i))) = two_sum($(Symbol("s", i + 2)), $(Symbol("e", i)))))
-    end
-
-    # Third-level and beyond: accumulate (diminishing returns)
-    for depth in 3:N-1
-        for i in 1:N-depth
-            push!(body, :($(Symbol("s", i + depth)) += $(Symbol("e", i))))
+    # Cascade errors at all depths using two_sum.
+    # At each depth d, e_i (carrying the residual from depth d-1) is merged
+    # into s_{i+d} via two_sum, producing a new residual in e_i for depth d+1.
+    for depth in 1:(N - 1)
+        for i in 1:(N - depth)
+            target = i + depth
+            if target < N
+                # Exact cascade: merge error into target, carry continues in e_i
+                push!(body, :(($(Symbol("s", target)), $(Symbol("e", i))) = two_sum($(Symbol("s", target)), $(Symbol("e", i)))))
+            else
+                # Last position: just accumulate (only lossy step)
+                push!(body, :($(Symbol("s", N)) += $(Symbol("e", i))))
+            end
         end
     end
 

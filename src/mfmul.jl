@@ -102,8 +102,13 @@ end
 end
 
 
-# Generic mfmul for N > 4: @generated cross-product accumulation with two_sum cascading.
+# Generic mfmul for N > 4: @generated cross-product accumulation with full two_sum cascading.
 # Julia dispatch prefers the hand-optimized NTuple{1..4} methods above for N ≤ 4.
+#
+# Key design: carry and error from each cross-product are cascaded SEPARATELY
+# through ALL remaining positions using two_sum (exact at every level).
+# Only the final position (r_N) uses lossy +=. This prevents the precision
+# collapse seen when carry+error are added together (the old `c2 = c1 + e` bug).
 @generated function mfmul(
     x::NTuple{N,T},
     y::NTuple{N,T},
@@ -123,25 +128,31 @@ end
             j = k - i + 1
             if i <= N && j <= N
                 if k < N
-                    # Exact product with error tracking
                     p = Symbol("p", k, "i", i)
                     e = Symbol("e", k, "i", i)
-                    c1 = Symbol("c1_", k, "i", i)
-                    c2 = Symbol("c2_", k, "i", i)
-                    c3 = Symbol("c3_", k, "i", i)
-                    rk = Symbol("r", k)
-                    rk1 = Symbol("r", k + 1)
 
                     push!(body, :(($p, $e) = two_prod(x[$i], y[$j])))
-                    # Lossless accumulation into r_k
-                    push!(body, :(($rk, $c1) = two_sum($rk, $p)))
-                    # Cascade carry + error to next position
-                    push!(body, :($c2 = $c1 + $e))
-                    push!(body, :(($rk1, $c3) = two_sum($rk1, $c2)))
-                    # Cascade remainder further if possible
-                    if k + 2 <= N
-                        push!(body, :($(Symbol("r", k + 2)) += $c3))
+
+                    # Accumulate product into r_k (exact via two_sum)
+                    carry_sym = Symbol("pc_", k, "i", i)
+                    push!(body, :(($(Symbol("r", k)), $carry_sym) = two_sum($(Symbol("r", k)), $p)))
+
+                    # Full cascade of product carry through all remaining positions
+                    for d in (k + 1):(N - 1)
+                        new_carry = Symbol("pc_", k, "i", i, "d", d)
+                        push!(body, :(($(Symbol("r", d)), $new_carry) = two_sum($(Symbol("r", d)), $carry_sym)))
+                        carry_sym = new_carry
                     end
+                    push!(body, :($(Symbol("r", N)) += $carry_sym))
+
+                    # Full cascade of product error through all remaining positions
+                    err_sym = e
+                    for d in (k + 1):(N - 1)
+                        new_err = Symbol("ec_", k, "i", i, "d", d)
+                        push!(body, :(($(Symbol("r", d)), $new_err) = two_sum($(Symbol("r", d)), $err_sym)))
+                        err_sym = new_err
+                    end
+                    push!(body, :($(Symbol("r", N)) += $err_sym))
                 else
                     # Last diagonal: no error tracking needed
                     push!(body, :($(Symbol("r", k)) += one_prod(x[$i], y[$j])))
